@@ -4,13 +4,15 @@ import type { RequirementsExtractor } from './requirements-extractor';
 import type { PackageImportBindings } from '../n8n-packages.types';
 
 /**
- * A cross-entity reference carried inside a workflow — a sub-workflow, credential, tag, or
- * variable it points at. Pairs the two halves that must stay in sync: extracting the
- * references for the export manifest (via {@link RequirementsExtractor}) and rewriting them
- * from source to target ids on import. Keeping both on one object means a new reference kind
- * cannot add extraction without also providing the rewrite, or vice versa.
- */
+ *  When we pull out a requirement, we also need to rebind on the other side.
+ *
+ *  When we bring credentials/variables into this model we should be able to merge the interfaces.
+ **/
 export interface EntityReference<TRequirement> extends RequirementsExtractor<TRequirement> {
-	/** Rewrite the references in place using the resolved source→target import bindings. */
+	/**
+	 *
+	 * @param workflow The workflow which bindings should be injected
+	 * @param bindings Bindings that should be injected into the workflow
+	 */
 	apply(workflow: WorkflowEntity, bindings: PackageImportBindings): void;
 }

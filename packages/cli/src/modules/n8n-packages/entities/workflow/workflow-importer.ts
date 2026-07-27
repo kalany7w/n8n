@@ -58,7 +58,6 @@ export class WorkflowImporter {
 		options: ImportWorkflowProperties,
 		subWorkflowRequirements?: PackageWorkflowRequirement[],
 	): Promise<WorkflowImportPlan> {
-		// Order so sub-workflows are planned (and applied) before the workflows that call them.
 		const orderedPrepared = orderBySubWorkflowDependencies(prepared, subWorkflowRequirements);
 
 		const existingBySourceWorkflowId =
