@@ -5,7 +5,6 @@ import { WorkflowCreationService } from '@/workflows/workflow-creation.service';
 import { WorkflowService } from '@/workflows/workflow.service';
 
 import { workflowReferences } from './references';
-import { orderBySubWorkflowDependencies } from './sub-workflow-ordering';
 import { decideWorkflowConflictAction } from './workflow-conflict-policy';
 import { decideWorkflowId } from './workflow-id-policy';
 import {
@@ -13,17 +12,15 @@ import {
 	type WorkflowIdConflict,
 } from './workflow-import-match.service';
 import type {
+	PersistedWorkflowOutcome,
 	PersistedWorkflowPlanItem,
 	PreparedWorkflow,
 	WorkflowConflict,
 	WorkflowFolderConflict,
-	WorkflowImportContext,
-	WorkflowImportOutcome,
 	WorkflowImportPlan,
 	WorkflowPlanItem,
 	WorkflowPlannedAction,
 } from './workflow-import.types';
-import { WorkflowPublisher } from './workflow-publisher';
 import type {
 	ImportBindingMap,
 	ImportContext,
@@ -31,17 +28,16 @@ import type {
 	PackageImportBindings,
 	WorkflowIdPolicy,
 } from '../../n8n-packages.types';
-import type { PackageWorkflowRequirement } from '../../spec/requirements.schema';
 
 export interface WorkflowImportResult {
-	outcomes: WorkflowImportOutcome[];
+	outcomes: PersistedWorkflowOutcome[];
 	bindings: PackageImportBindings;
 }
 
 /**
  * Imports a batch of prepared workflows in two phases:
  * {@link plan} matches each workflow against the destination project and decides what action create/update/skip
- * {@link apply} writes that plan into n8n and publishes the workflows
+ * {@link apply} writes that plan into n8n. Publishing is a separate package-wide sweep.
  */
 @Service()
 export class WorkflowImporter {
@@ -49,21 +45,17 @@ export class WorkflowImporter {
 		private readonly workflowImportMatchService: WorkflowImportMatchService,
 		private readonly workflowCreationService: WorkflowCreationService,
 		private readonly workflowService: WorkflowService,
-		private readonly workflowPublisher: WorkflowPublisher,
 	) {}
 
 	async plan(
 		context: ImportContext,
 		prepared: PreparedWorkflow[],
 		options: ImportWorkflowProperties,
-		subWorkflowRequirements?: PackageWorkflowRequirement[],
 	): Promise<WorkflowImportPlan> {
-		const orderedPrepared = orderBySubWorkflowDependencies(prepared, subWorkflowRequirements);
-
 		const existingBySourceWorkflowId =
 			await this.workflowImportMatchService.findBySourceWorkflowIds(
 				context.projectId,
-				orderedPrepared.map(({ sourceWorkflowId }) => sourceWorkflowId),
+				prepared.map(({ sourceWorkflowId }) => sourceWorkflowId),
 			);
 
 		const items: WorkflowPlanItem[] = [];
@@ -74,7 +66,7 @@ export class WorkflowImporter {
 		// already report a workflow-conflict for the same workflow.
 		const sourceCreateIds: string[] = [];
 
-		for (const workflow of orderedPrepared) {
+		for (const workflow of prepared) {
 			const existing = existingBySourceWorkflowId.get(workflow.sourceWorkflowId) ?? null;
 			const { action, blocked } = decideWorkflowConflictAction(
 				options.workflowConflictPolicy,
@@ -140,8 +132,13 @@ export class WorkflowImporter {
 		});
 	}
 
+	/**
+	 * Writes the planned workflows. Publishing is deliberately not done here: activation rejects a
+	 * parent whose sub-workflow is not yet published, so it has to wait until every workflow in the
+	 * package exists — see `WorkflowPublisher.applyToPackage`.
+	 */
 	async apply(
-		context: WorkflowImportContext,
+		context: ImportContext,
 		plan: WorkflowImportPlan,
 		bindings: PackageImportBindings,
 	): Promise<WorkflowImportResult> {
@@ -151,7 +148,7 @@ export class WorkflowImporter {
 		]);
 		const resolvedBindings: PackageImportBindings = { ...bindings, workflows: workflowBindings };
 
-		const outcomes: WorkflowImportOutcome[] = [];
+		const outcomes: PersistedWorkflowOutcome[] = [];
 		for (const item of plan.items) {
 			outcomes.push(await this.applyItem(context, item, resolvedBindings));
 		}
@@ -160,45 +157,28 @@ export class WorkflowImporter {
 	}
 
 	private async applyItem(
-		context: WorkflowImportContext,
+		context: ImportContext,
 		item: WorkflowPlanItem,
 		bindings: PackageImportBindings,
-	): Promise<WorkflowImportOutcome> {
+	): Promise<PersistedWorkflowOutcome> {
 		if (item.action === 'skip') {
 			return {
 				status: 'skipped',
 				workflow: item.existing,
 				sourceWorkflowId: item.sourceWorkflowId,
-				publishing: { state: 'unchanged' },
 			};
 		}
 
-		const savedWorkflow = await this.persistWorkflow(context, item, bindings);
-		const { workflow, publishing } = await this.workflowPublisher.apply(
-			context.user,
-			item,
-			savedWorkflow,
-			context.publishingPolicy,
-			context.publishBlocked,
-		);
-
-		// Publish reloads the workflow without parentFolder; restore it for the import summary.
-		workflow.parentFolder =
-			workflow.parentFolder ??
-			savedWorkflow.parentFolder ??
-			(item.action === 'update' ? item.existing.parentFolder : null) ??
-			null;
-
 		return {
 			status: item.action === 'create' ? 'created' : 'updated',
-			workflow,
+			workflow: await this.persistWorkflow(context, item, bindings),
 			sourceWorkflowId: item.sourceWorkflowId,
-			publishing,
+			item,
 		};
 	}
 
 	private async persistWorkflow(
-		context: WorkflowImportContext,
+		context: ImportContext,
 		item: PersistedWorkflowPlanItem,
 		bindings: PackageImportBindings,
 	): Promise<WorkflowEntity> {

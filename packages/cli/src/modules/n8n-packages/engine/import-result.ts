@@ -1,15 +1,17 @@
 import { ForbiddenError } from '@/errors/response-errors/forbidden.error';
 
 import type {
+	PersistedWorkflowOutcome,
 	PreparedWorkflow,
-	WorkflowImportOutcome,
 } from '../entities/workflow/workflow-import.types';
+import type { PackagePublishingResults } from '../entities/workflow/workflow-publisher';
 import { serializeBindings } from '../n8n-packages.types';
 import type {
 	ImportBindingMap,
 	ImportCredentialSummary,
 	ImportedFolderSummary,
 	ImportedProjectSummary,
+	ImportedWorkflowPublishingSummary,
 	ImportedWorkflowSummary,
 	ImportPackageSummary,
 	ImportResult,
@@ -28,24 +30,47 @@ export function toPackageSummary(manifest: PackageManifest): ImportPackageSummar
 }
 
 export function toImportedWorkflowSummaries(
-	outcomes: WorkflowImportOutcome[],
+	outcomes: PersistedWorkflowOutcome[],
 	projectId: string,
 ): ImportedWorkflowSummary[] {
-	return outcomes.map(({ workflow, sourceWorkflowId, status, publishing }) => ({
+	return outcomes.map(({ workflow, sourceWorkflowId, status }) => ({
 		sourceWorkflowId,
 		localId: workflow.id,
 		name: workflow.name,
 		projectId,
 		parentFolderId: workflow.parentFolder?.id ?? null,
-		activeVersionId: workflow.activeVersionId ?? null,
-		publishing,
 		status,
 	}));
+}
+
+/**
+ * Reports the publish phase's decision for every imported workflow. Ordered to follow the
+ * workflows as written, not the order they were published in (dependencies first), which is an
+ * implementation detail. A workflow the phase never acted on — a skip — reports `unchanged`.
+ */
+export function toPublishingSummaries(
+	outcomes: PersistedWorkflowOutcome[],
+	published: PackagePublishingResults,
+): ImportedWorkflowPublishingSummary[] {
+	return outcomes.map(({ sourceWorkflowId, workflow }) => {
+		const { workflow: publishedWorkflow, publishing } = published.get(sourceWorkflowId) ?? {
+			workflow,
+			publishing: { state: 'unchanged' as const },
+		};
+
+		return {
+			sourceWorkflowId,
+			localId: publishedWorkflow.id,
+			activeVersionId: publishedWorkflow.activeVersionId ?? null,
+			publishing,
+		};
+	});
 }
 
 export function buildImportResult(input: {
 	package: ImportPackageSummary;
 	workflows: ImportedWorkflowSummary[];
+	publishing: ImportedWorkflowPublishingSummary[];
 	folders: ImportedFolderSummary[];
 	projects: ImportedProjectSummary[];
 	bindings: PackageImportBindings;
@@ -55,6 +80,7 @@ export function buildImportResult(input: {
 	return {
 		package: input.package,
 		workflows: input.workflows,
+		publishing: input.publishing,
 		folders: input.folders,
 		projects: input.projects,
 		bindings: serializeBindings(input.bindings),

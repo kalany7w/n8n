@@ -217,9 +217,15 @@ describe('POST /n8n-packages/import', () => {
 					name: 'HTTP Imported',
 					projectId: ownerPersonalProject.id,
 					parentFolderId: null,
+					status: 'created',
+				},
+			],
+			publishing: [
+				{
+					sourceWorkflowId: 'wf-http-source',
+					localId: expect.any(String),
 					activeVersionId: null,
 					publishing: { state: 'unchanged' },
-					status: 'created',
 				},
 			],
 			folders: [],
@@ -405,11 +411,11 @@ describe('POST /n8n-packages/import', () => {
 		expect(response.statusCode).toBe(200);
 		expect(response.body.workflows).toHaveLength(1);
 		// match-source wanted to publish it, but the missing node type blocks that.
-		expect(response.body.workflows[0].publishing).toEqual({
+		expect(response.body.publishing[0].publishing).toEqual({
 			state: 'blocked',
 			blockedReason: 'missing-node-type',
 		});
-		expect(response.body.workflows[0].activeVersionId).toBeNull();
+		expect(response.body.publishing[0].activeVersionId).toBeNull();
 	});
 
 	test('creates stub credentials by default when references are missing', async () => {

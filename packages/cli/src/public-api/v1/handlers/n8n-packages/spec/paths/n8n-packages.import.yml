@@ -254,8 +254,6 @@ post:
                     - name
                     - projectId
                     - parentFolderId
-                    - activeVersionId
-                    - publishing
                     - status
                   properties:
                     sourceWorkflowId:
@@ -275,6 +273,33 @@ post:
                     parentFolderId:
                       type: string
                       nullable: true
+                    status:
+                      type: string
+                      enum:
+                        - created
+                        - updated
+                        - skipped
+                      description: Import outcome for this package workflow.
+              publishing:
+                type: array
+                description: >
+                  Outcome of the publish phase, which runs once every workflow in the package has
+                  been written — a parent cannot be published before the sub-workflow it calls.
+                  One entry per imported workflow.
+                items:
+                  type: object
+                  required:
+                    - sourceWorkflowId
+                    - localId
+                    - activeVersionId
+                    - publishing
+                  properties:
+                    sourceWorkflowId:
+                      type: string
+                      description: Workflow id as it appeared in the package.
+                    localId:
+                      type: string
+                      description: Workflow id on the target instance.
                     activeVersionId:
                       type: string
                       nullable: true
@@ -327,13 +352,6 @@ post:
                             to publish the imported version: a prior published version
                             is still active (for example after an update with stubbed
                             credentials).
-                    status:
-                      type: string
-                      enum:
-                        - created
-                        - updated
-                        - skipped
-                      description: Import outcome for this package workflow.
               folders:
                 type: array
                 description: Folder shells created or skipped in the target project.

@@ -22,6 +22,7 @@ import {
 	identifyRequirements,
 	toImportedWorkflowSummaries,
 	toPackageSummary,
+	toPublishingSummaries,
 } from './import-result';
 import { emitPackageImportedEvent } from './import-telemetry';
 import { N8nPackageParser } from './n8n-package-parser';
@@ -88,7 +89,7 @@ export class WorkflowPackageImporter {
 			missingMode: request.variableMissingMode,
 		};
 
-		const imported = await this.importOrchestrator.import({
+		const { content, published } = await this.importOrchestrator.import({
 			context,
 			folders,
 			workflows,
@@ -102,22 +103,25 @@ export class WorkflowPackageImporter {
 		emitPackageImportedEvent(this.eventService, {
 			request,
 			manifest,
-			scopes: [{ context, imported, credentialRequest, dataTableRequest, variableRequest }],
+			scopes: [
+				{ context, imported: content, credentialRequest, dataTableRequest, variableRequest },
+			],
 		});
 
 		return buildImportResult({
 			package: toPackageSummary(manifest),
-			workflows: toImportedWorkflowSummaries(imported.workflowOutcomes, context.projectId),
-			folders: imported.folderSummaries,
+			workflows: toImportedWorkflowSummaries(content.workflowOutcomes, context.projectId),
+			publishing: toPublishingSummaries(content.workflowOutcomes, published),
+			folders: content.folderSummaries,
 			projects: [],
-			bindings: imported.bindings,
+			bindings: content.bindings,
 			credentials: {
-				matched: imported.credentialResult.matched,
-				stubbed: imported.credentialResult.stubbed,
+				matched: content.credentialResult.matched,
+				stubbed: content.credentialResult.stubbed,
 			},
 			variables: {
-				matched: imported.variablePlan.matched,
-				missing: imported.variablePlan.missing.map(({ name }) => name),
+				matched: content.variablePlan.matched,
+				missing: content.variablePlan.missing.map(({ name }) => name),
 			},
 		});
 	}

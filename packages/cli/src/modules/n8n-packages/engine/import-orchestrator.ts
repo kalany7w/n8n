@@ -34,12 +34,15 @@ import {
 	type MissingNodeTypeRequirement,
 } from '../entities/workflow/missing-node-type-mode';
 import type {
+	PersistedWorkflowOutcome,
 	PreparedWorkflow,
-	WorkflowImportOutcome,
 	WorkflowImportPlan,
 } from '../entities/workflow/workflow-import.types';
 import { WorkflowImporter } from '../entities/workflow/workflow-importer';
-import { WorkflowPublisher } from '../entities/workflow/workflow-publisher';
+import {
+	WorkflowPublisher,
+	type PackagePublishingResults,
+} from '../entities/workflow/workflow-publisher';
 import type { WorkflowPublishingBlockedReason } from '../entities/workflow/workflow-publishing-policy.types';
 import { createBindings } from '../n8n-packages.types';
 import type {
@@ -68,13 +71,23 @@ export interface ImportOrchestrationInput {
 	subWorkflowRequirements?: PackageWorkflowRequirement[];
 }
 
-export interface ImportOrchestrationResult {
-	workflowOutcomes: WorkflowImportOutcome[];
+/**
+ * Everything one scope's {@link ImportOrchestrator.apply} wrote, before the package-wide publish
+ * sweep runs. Telemetry consumes this shape directly — it only reads statuses and ids.
+ */
+export interface ImportContentResult {
+	workflowOutcomes: PersistedWorkflowOutcome[];
 	folderSummaries: ImportedFolderSummary[];
 	bindings: PackageImportBindings;
 	credentialResult: CredentialApplyResult;
 	dataTablePlan: DataTableImportPlan;
 	variablePlan: VariableImportPlan;
+}
+
+/** The two phases of a single-scope import, kept separate so each reports its own outcome. */
+export interface ImportOrchestrationResult {
+	content: ImportContentResult;
+	published: PackagePublishingResults;
 }
 
 export interface ImportPlan {
@@ -110,7 +123,16 @@ export class ImportOrchestrator {
 		if (plan.blockingIssues.length > 0) {
 			throw toImportBlockedError(plan.blockingIssues);
 		}
-		return await this.apply(plan);
+
+		const content = await this.apply(plan);
+		const published = await this.workflowPublisher.applyToPackage({
+			user: input.context.user,
+			persisted: content.workflowOutcomes,
+			policy: input.options.workflowPublishingPolicy,
+			subWorkflowRequirements: input.subWorkflowRequirements,
+		});
+
+		return { content, published };
 	}
 
 	async plan(input: ImportOrchestrationInput): Promise<ImportPlan> {
@@ -122,7 +144,6 @@ export class ImportOrchestrator {
 			dataTableRequest,
 			variableRequest,
 			options,
-			subWorkflowRequirements,
 		} = input;
 
 		await this.workflowPublisher.assertCanPublish(
@@ -135,12 +156,7 @@ export class ImportOrchestrator {
 		const credentialPlan = await this.credentialImporter.plan(context, credentialRequest);
 		const dataTablePlan = await this.dataTableImporter.plan(context, dataTableRequest);
 		const variablePlan = await this.variableImporter.plan(context, variableRequest);
-		const workflowPlan = await this.workflowImporter.plan(
-			context,
-			workflows,
-			options,
-			subWorkflowRequirements,
-		);
+		const workflowPlan = await this.workflowImporter.plan(context, workflows, options);
 		const folderContext = { ...context, folderConflictPolicy: options.folderConflictPolicy };
 		const folderPlan = await this.folderImporter.plan(folderContext, folders);
 
@@ -175,10 +191,15 @@ export class ImportOrchestrator {
 		};
 	}
 
+	/**
+	 * Writes this scope's content. Workflows land unpublished: publishing needs every workflow in
+	 * the package present first, so the caller runs {@link WorkflowPublisher.applyToPackage} once
+	 * all scopes have been applied.
+	 */
 	async apply(
 		plan: ImportPlan,
 		seedWorkflowBindings?: ImportBindingMap,
-	): Promise<ImportOrchestrationResult> {
+	): Promise<ImportContentResult> {
 		const {
 			input,
 			folderContext,
@@ -188,7 +209,7 @@ export class ImportOrchestrator {
 			dataTablePlan,
 			variablePlan,
 		} = plan;
-		const { context, credentialRequest, options } = input;
+		const { context, credentialRequest } = input;
 
 		const folderSummaries = await this.folderImporter.apply(folderContext, folderPlan);
 
@@ -199,35 +220,34 @@ export class ImportOrchestrator {
 		);
 
 		await this.dataTableImporter.apply(context, dataTablePlan);
-		const publishBlocked = new Map<string, WorkflowPublishingBlockedReason>();
+
+		// Which workflows the publish phase must leave inactive. Known only now, because it depends
+		// on which credentials actually ended up stubbed.
+		const blockedFromPublish = new Map<string, WorkflowPublishingBlockedReason>();
 		for (const sourceWorkflowId of workflowsBlockedFromPublish(
 			credentialRequest.requirements,
 			new Set(credentialResult.stubbed),
 		)) {
-			publishBlocked.set(sourceWorkflowId, 'stub-credential');
+			blockedFromPublish.set(sourceWorkflowId, 'stub-credential');
 		}
 		// A workflow blocked for both reasons reports missing-node-type: it physically can't run.
 		for (const sourceWorkflowId of workflowsWithMissingNodeTypes(plan.missingNodeTypes)) {
-			publishBlocked.set(sourceWorkflowId, 'missing-node-type');
+			blockedFromPublish.set(sourceWorkflowId, 'missing-node-type');
 		}
 
 		const { outcomes, bindings } = await this.workflowImporter.apply(
-			{
-				...context,
-				publishingPolicy: options.workflowPublishingPolicy,
-				publishBlocked,
-			},
+			context,
 			workflowPlan,
 			createBindings({
 				credentials: credentialResult.bindings,
-				// Seeds cross-scope workflow ids so a project package can resolve
-				// sub-workflow references that point into another project.
 				...(seedWorkflowBindings ? { workflows: seedWorkflowBindings } : {}),
 			}),
 		);
 
 		return {
-			workflowOutcomes: outcomes,
+			workflowOutcomes: outcomes.map((outcome) =>
+				withBlockedFromPublish(outcome, blockedFromPublish.get(outcome.sourceWorkflowId)),
+			),
 			folderSummaries,
 			bindings,
 			credentialResult,
@@ -289,6 +309,14 @@ export class ImportOrchestrator {
 			),
 		];
 	}
+}
+
+function withBlockedFromPublish(
+	outcome: PersistedWorkflowOutcome,
+	blockedFromPublish: WorkflowPublishingBlockedReason | undefined,
+): PersistedWorkflowOutcome {
+	if (outcome.status === 'skipped' || !blockedFromPublish) return outcome;
+	return { ...outcome, blockedFromPublish };
 }
 
 function toCredentialBlockingIssue(failure: CredentialResolutionFailure): BlockingIssue {

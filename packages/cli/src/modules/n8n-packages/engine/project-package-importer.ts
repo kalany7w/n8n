@@ -9,11 +9,13 @@ import type { DataTableImportRequest } from '../entities/data-table/data-table.t
 import { ProjectImporter } from '../entities/project/project-importer';
 import type { VariableImportRequest } from '../entities/variable/variable.types';
 import { collectPlannedWorkflowBindings } from '../entities/workflow/workflow-importer';
+import { WorkflowPublisher } from '../entities/workflow/workflow-publisher';
 import type { PackageReader } from '../io/package-reader';
 import type {
 	BlockingIssue,
 	ImportBindingMap,
 	ImportedFolderSummary,
+	ImportedWorkflowPublishingSummary,
 	ImportedWorkflowSummary,
 	ImportPackageRequest,
 	ImportResult,
@@ -23,6 +25,7 @@ import { mergeBindings } from '../n8n-packages.types';
 import { toImportBlockedError } from './import-blocked.error';
 import {
 	ImportOrchestrator,
+	type ImportContentResult,
 	type ImportOrchestrationInput,
 	type ImportPlan,
 } from './import-orchestrator';
@@ -33,6 +36,7 @@ import {
 	scopeCredentialBindingsToRequirements,
 	toImportedWorkflowSummaries,
 	toPackageSummary,
+	toPublishingSummaries,
 } from './import-result';
 import { emitPackageImportedEvent, type PackageImportScope } from './import-telemetry';
 import { N8nPackageParser } from './n8n-package-parser';
@@ -44,6 +48,7 @@ export class ProjectPackageImporter {
 		private readonly packageParser: N8nPackageParser,
 		private readonly projectImporter: ProjectImporter,
 		private readonly importOrchestrator: ImportOrchestrator,
+		private readonly workflowPublisher: WorkflowPublisher,
 		private readonly eventService: EventService,
 		private readonly licenseState: LicenseState,
 	) {}
@@ -91,7 +96,33 @@ export class ProjectPackageImporter {
 			planned.flatMap(({ plan }) => [...collectPlannedWorkflowBindings(plan.workflowPlan.items)]),
 		);
 
+		// Write every project's content first. Publishing waits for the sweep below, so a project's
+		// position here does not decide whether a cross-project sub-workflow exists in time.
+		const applied: Array<{
+			project: ManifestEntry;
+			plan: ImportPlan;
+			content: ImportContentResult;
+		}> = [];
+		for (const { project, plan } of planned) {
+			applied.push({
+				project,
+				plan,
+				content: await this.importOrchestrator.apply(plan, packageWorkflowBindings),
+			});
+		}
+
+		// Publishing spans projects: activation rejects a parent whose sub-workflow is not yet
+		// published, and that dependency can point into any project — so it is one package-wide,
+		// dependency-ordered sweep over everything just written.
+		const published = await this.workflowPublisher.applyToPackage({
+			user: request.user,
+			persisted: applied.flatMap(({ content }) => content.workflowOutcomes),
+			policy: request.workflowPublishingPolicy,
+			subWorkflowRequirements: manifest.requirements?.workflows,
+		});
+
 		const workflows: ImportedWorkflowSummary[] = [];
+		const publishing: ImportedWorkflowPublishingSummary[] = [];
 		const folders: ImportedFolderSummary[] = [];
 		const scopedBindings: PackageImportBindings[] = [];
 		const matched: string[] = [];
@@ -100,18 +131,18 @@ export class ProjectPackageImporter {
 		const variablesMissing = new Set<string>();
 		const scopes: PackageImportScope[] = [];
 
-		for (const { project, plan } of planned) {
-			const imported = await this.importOrchestrator.apply(plan, packageWorkflowBindings);
-			workflows.push(...toImportedWorkflowSummaries(imported.workflowOutcomes, project.id));
-			folders.push(...imported.folderSummaries);
-			scopedBindings.push(imported.bindings);
-			matched.push(...imported.credentialResult.matched);
-			stubbed.push(...imported.credentialResult.stubbed);
-			imported.variablePlan.matched.forEach((name) => variablesMatched.add(name));
-			imported.variablePlan.missing.forEach(({ name }) => variablesMissing.add(name));
+		for (const { project, plan, content } of applied) {
+			workflows.push(...toImportedWorkflowSummaries(content.workflowOutcomes, project.id));
+			publishing.push(...toPublishingSummaries(content.workflowOutcomes, published));
+			folders.push(...content.folderSummaries);
+			scopedBindings.push(content.bindings);
+			matched.push(...content.credentialResult.matched);
+			stubbed.push(...content.credentialResult.stubbed);
+			content.variablePlan.matched.forEach((name) => variablesMatched.add(name));
+			content.variablePlan.missing.forEach(({ name }) => variablesMissing.add(name));
 			scopes.push({
 				context: plan.input.context,
-				imported,
+				imported: content,
 				credentialRequest: plan.input.credentialRequest,
 				dataTableRequest: plan.input.dataTableRequest,
 				variableRequest: plan.input.variableRequest,
@@ -123,6 +154,7 @@ export class ProjectPackageImporter {
 		return buildImportResult({
 			package: toPackageSummary(manifest),
 			workflows,
+			publishing,
 			folders,
 			projects: projectSummaries,
 			bindings: mergeBindings(...scopedBindings),
@@ -181,7 +213,6 @@ export class ProjectPackageImporter {
 			variableRequest,
 			options: request,
 			projectPendingCreation,
-			subWorkflowRequirements: identifyRequirements(manifest.requirements?.workflows, workflows),
 		};
 	}
 

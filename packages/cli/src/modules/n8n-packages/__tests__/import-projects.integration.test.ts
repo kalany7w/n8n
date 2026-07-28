@@ -1,5 +1,5 @@
 import { LicenseState } from '@n8n/backend-common';
-import { testDb, testModules } from '@n8n/backend-test-utils';
+import { mockInstance, testDb, testModules } from '@n8n/backend-test-utils';
 import {
 	FolderRepository,
 	ProjectRelationRepository,
@@ -11,6 +11,7 @@ import {
 import type { User } from '@n8n/db';
 import { Container } from '@n8n/di';
 
+import { ActiveWorkflowManager } from '@/active-workflow-manager';
 import { VariablesService } from '@/environments.ee/variables/variables.service.ee';
 import { ForbiddenError } from '@/errors/response-errors/forbidden.error';
 import { UnprocessableRequestError } from '@/errors/response-errors/unprocessable.error';
@@ -62,6 +63,9 @@ async function importProjects(
 }
 
 const licenseMocker = new LicenseMocker();
+
+// Publishing tests exercise the real publish path; mock the trigger infra it touches.
+mockInstance(ActiveWorkflowManager);
 
 async function findProject(id: string) {
 	return await Container.get(ProjectRepository).findOne({ where: { id } });
@@ -755,5 +759,54 @@ describe('project shell import', () => {
 		expect(subWorkflowRefOf((await findWorkflow(importedParent.localId))!)).toBe(
 			importedSub.localId,
 		);
+	});
+
+	it('publishes a parent whose sub-workflow lives in a project written after it', async () => {
+		// Activation rejects a parent whose sub-workflow is not yet published. The calling project is
+		// listed first here, so only a publish phase that runs after every project is written — and
+		// orders dependencies first — can get both published.
+		const scheduleTrigger = {
+			id: 'schedule-trigger',
+			name: 'Schedule Trigger',
+			type: 'n8n-nodes-base.scheduleTrigger',
+			typeVersion: 1,
+			position: [0, 0] as [number, number],
+			parameters: {},
+		};
+		const parentBase = serializedWorkflowWithSubWorkflow({
+			id: 'CHEDDAR',
+			name: 'Parent',
+			subWorkflowId: 'BRIE',
+		});
+		const parent = { ...parentBase, nodes: [scheduleTrigger, ...parentBase.nodes] };
+		const subWorkflow = serializedWorkflow({
+			id: 'BRIE',
+			name: 'Sub-workflow',
+			nodes: [scheduleTrigger],
+		});
+
+		const packageBuffer = await buildEntityPackageBuffer({
+			projects: [
+				{ target: 'projects/brie', project: serializedProject({ id: 'P1', name: 'brie' }) },
+				{ target: 'projects/stilton', project: serializedProject({ id: 'P2', name: 'stilton' }) },
+			],
+			workflows: [
+				{ target: 'projects/brie/workflows/parent', workflow: parent },
+				{ target: 'projects/stilton/workflows/sub', workflow: subWorkflow },
+			],
+			manifestExtras: {
+				requirements: { workflows: workflowRequirementsFromWorkflows([parent, subWorkflow]) },
+			},
+		});
+
+		const result = await importProjects(owner, packageBuffer, undefined, {
+			workflowPublishingPolicy: 'publish-all',
+		});
+
+		const publishingFor = (sourceWorkflowId: string) =>
+			result.publishing.find((entry) => entry.sourceWorkflowId === sourceWorkflowId);
+
+		expect(publishingFor('BRIE')?.publishing).toEqual({ state: 'published' });
+		expect(publishingFor('CHEDDAR')?.publishing).toEqual({ state: 'published' });
 	});
 });
