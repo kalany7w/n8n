@@ -15,7 +15,6 @@ import type {
 	BlockingIssue,
 	ImportBindingMap,
 	ImportedFolderSummary,
-	ImportedWorkflowPublishingSummary,
 	ImportedWorkflowSummary,
 	ImportPackageRequest,
 	ImportResult,
@@ -36,7 +35,6 @@ import {
 	scopeCredentialBindingsToRequirements,
 	toImportedWorkflowSummaries,
 	toPackageSummary,
-	toPublishingSummaries,
 } from './import-result';
 import { emitPackageImportedEvent, type PackageImportScope } from './import-telemetry';
 import { N8nPackageParser } from './n8n-package-parser';
@@ -122,7 +120,6 @@ export class ProjectPackageImporter {
 		});
 
 		const workflows: ImportedWorkflowSummary[] = [];
-		const publishing: ImportedWorkflowPublishingSummary[] = [];
 		const folders: ImportedFolderSummary[] = [];
 		const scopedBindings: PackageImportBindings[] = [];
 		const matched: string[] = [];
@@ -132,8 +129,9 @@ export class ProjectPackageImporter {
 		const scopes: PackageImportScope[] = [];
 
 		for (const { project, plan, content } of applied) {
-			workflows.push(...toImportedWorkflowSummaries(content.workflowOutcomes, project.id));
-			publishing.push(...toPublishingSummaries(content.workflowOutcomes, published));
+			workflows.push(
+				...toImportedWorkflowSummaries(content.workflowOutcomes, project.id, published),
+			);
 			folders.push(...content.folderSummaries);
 			scopedBindings.push(content.bindings);
 			matched.push(...content.credentialResult.matched);
@@ -154,7 +152,6 @@ export class ProjectPackageImporter {
 		return buildImportResult({
 			package: toPackageSummary(manifest),
 			workflows,
-			publishing,
 			folders,
 			projects: projectSummaries,
 			bindings: mergeBindings(...scopedBindings),

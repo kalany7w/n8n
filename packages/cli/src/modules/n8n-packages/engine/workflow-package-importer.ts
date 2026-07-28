@@ -22,7 +22,6 @@ import {
 	identifyRequirements,
 	toImportedWorkflowSummaries,
 	toPackageSummary,
-	toPublishingSummaries,
 } from './import-result';
 import { emitPackageImportedEvent } from './import-telemetry';
 import { N8nPackageParser } from './n8n-package-parser';
@@ -110,8 +109,11 @@ export class WorkflowPackageImporter {
 
 		return buildImportResult({
 			package: toPackageSummary(manifest),
-			workflows: toImportedWorkflowSummaries(content.workflowOutcomes, context.projectId),
-			publishing: toPublishingSummaries(content.workflowOutcomes, published),
+			workflows: toImportedWorkflowSummaries(
+				content.workflowOutcomes,
+				context.projectId,
+				published,
+			),
 			folders: content.folderSummaries,
 			projects: [],
 			bindings: content.bindings,

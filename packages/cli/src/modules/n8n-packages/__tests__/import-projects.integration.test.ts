@@ -803,10 +803,10 @@ describe('project shell import', () => {
 			workflowPublishingPolicy: 'publish-all',
 		});
 
-		const publishingFor = (sourceWorkflowId: string) =>
-			result.publishing.find((entry) => entry.sourceWorkflowId === sourceWorkflowId);
+		const summaryFor = (sourceWorkflowId: string) =>
+			result.workflows.find((entry) => entry.sourceWorkflowId === sourceWorkflowId);
 
-		expect(publishingFor('BRIE')?.publishing).toEqual({ state: 'published' });
-		expect(publishingFor('CHEDDAR')?.publishing).toEqual({ state: 'published' });
+		expect(summaryFor('BRIE')?.publishing).toEqual({ state: 'published' });
+		expect(summaryFor('CHEDDAR')?.publishing).toEqual({ state: 'published' });
 	});
 });

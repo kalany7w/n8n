@@ -46,7 +46,6 @@ import {
 	WorkflowIdPolicy,
 	WorkflowPublishingPolicy,
 	type ImportPackageRequest,
-	type ImportResult,
 } from '../n8n-packages.types';
 import type { WorkflowPublishingPolicy as WorkflowPublishingPolicyValue } from '../entities/workflow/workflow-publishing-policy.types';
 import { FORMAT_VERSION } from '../spec/constants';
@@ -109,10 +108,6 @@ async function importPackage(params: ImportPackageParams) {
 		...params,
 	});
 }
-
-/** Publish outcome for a package workflow — reported separately from its apply summary. */
-const publishingFor = (result: ImportResult, sourceWorkflowId: string) =>
-	result.publishing.find((entry) => entry.sourceWorkflowId === sourceWorkflowId);
 
 /**
  * Workflow with a structurally invalid connection: the source node referenced
@@ -921,13 +916,12 @@ describe('Package import workflow conflict policy', () => {
 			status: 'updated',
 		});
 		// A non-null activeVersionId is how the response signals the workflow is published.
-		const published = publishingFor(result, 'wf-active');
-		expect(published?.activeVersionId).toEqual(expect.any(String));
-		expect(published?.activeVersionId).not.toBe(originalActiveVersionId);
+		expect(summary?.activeVersionId).toEqual(expect.any(String));
+		expect(summary?.activeVersionId).not.toBe(originalActiveVersionId);
 
 		const stored = await Container.get(WorkflowRepository).findOneByOrFail({ id: active.id });
 		expect(stored.active).toBe(true);
-		expect(stored.activeVersionId).toBe(published?.activeVersionId);
+		expect(stored.activeVersionId).toBe(summary?.activeVersionId);
 		expect(stored.activeVersionId).not.toBe(originalActiveVersionId);
 
 		// A new history version was written for the imported content.
@@ -2169,8 +2163,12 @@ describe('credential-missing-mode: create-stub', () => {
 			),
 		});
 
-		const withoutStub = publishingFor(result, 'wf-no-stub');
-		const withStub = publishingFor(result, 'wf-with-stub');
+		const withoutStub = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-no-stub',
+		);
+		const withStub = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-with-stub',
+		);
 
 		expect(withoutStub?.activeVersionId).toEqual(expect.any(String));
 		expect(withoutStub?.publishing).toEqual({ state: 'published' });
@@ -2217,11 +2215,10 @@ describe('credential-missing-mode: create-stub', () => {
 		const summary = result.workflows.find(
 			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-stub-update',
 		);
-		const published = publishingFor(result, 'wf-stub-update');
 
 		expect(summary?.status).toBe('updated');
-		expect(published?.activeVersionId).toBe(originalActiveVersionId);
-		expect(published?.publishing).toEqual({
+		expect(summary?.activeVersionId).toBe(originalActiveVersionId);
+		expect(summary?.publishing).toEqual({
 			state: 'unchanged',
 			skippedPublishReason: 'stub-credential',
 		});
@@ -2301,7 +2298,7 @@ describe('Package import workflow publishing policy', () => {
 
 		expect(result.workflows).toHaveLength(1);
 		// activeVersionId is non-null exactly when the workflow ends up published.
-		expect(result.publishing[0]?.activeVersionId !== null).toBe(
+		expect(result.workflows[0]?.activeVersionId !== null).toBe(
 			workflowPublishingPolicy === WorkflowPublishingPolicy.PublishAll,
 		);
 	});
@@ -2328,8 +2325,12 @@ describe('Package import workflow publishing policy', () => {
 			workflowPublishingPolicy: WorkflowPublishingPolicy.MatchSource,
 		});
 
-		const publishedSummary = publishingFor(result, 'wf-published');
-		const unpublishedSummary = publishingFor(result, 'wf-unpublished');
+		const publishedSummary = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-published',
+		);
+		const unpublishedSummary = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-unpublished',
+		);
 
 		expect(publishedSummary?.activeVersionId).toEqual(expect.any(String));
 		expect(unpublishedSummary?.activeVersionId).toBeNull();
@@ -2366,7 +2367,10 @@ describe('Package import workflow publishing policy', () => {
 			workflowPublishingPolicy: WorkflowPublishingPolicy.UnpublishAll,
 		});
 
-		expect(publishingFor(result, 'wf-active')?.activeVersionId).toBeNull();
+		const summary = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-active',
+		);
+		expect(summary?.activeVersionId).toBeNull();
 
 		const stored = await Container.get(WorkflowRepository).findOneByOrFail({ id: active.id });
 		expect(stored.active).toBe(false);
@@ -2398,7 +2402,10 @@ describe('Package import workflow publishing policy', () => {
 			workflowPublishingPolicy: WorkflowPublishingPolicy.PreservePublishedState,
 		});
 
-		expect(publishingFor(result, 'wf-active')?.activeVersionId).toEqual(expect.any(String));
+		const summary = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-active',
+		);
+		expect(summary?.activeVersionId).toEqual(expect.any(String));
 		expect(activeWorkflowManager.add).toHaveBeenCalled();
 
 		const stored = await Container.get(WorkflowRepository).findOneByOrFail({ id: active.id });
@@ -2434,9 +2441,12 @@ describe('Package import workflow publishing policy', () => {
 			workflowPublishingPolicy: WorkflowPublishingPolicy.PreservePublishedState,
 		});
 
+		const summary = result.workflows.find(
+			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-active',
+		);
 		// The previously published version keeps running; the imported draft version
 		// is persisted but never published, so the active version is left untouched.
-		expect(publishingFor(result, 'wf-active')?.activeVersionId).toBe(originalActiveVersionId);
+		expect(summary?.activeVersionId).toBe(originalActiveVersionId);
 
 		const stored = await Container.get(WorkflowRepository).findOneByOrFail({ id: active.id });
 		expect(stored.active).toBe(true);
@@ -2567,8 +2577,10 @@ describe('Package import missing node type mode', () => {
 				),
 			});
 
-			const ok = publishingFor(result, 'wf-ok');
-			const broken = publishingFor(result, 'wf-broken');
+			const ok = result.workflows.find(({ sourceWorkflowId }) => sourceWorkflowId === 'wf-ok');
+			const broken = result.workflows.find(
+				({ sourceWorkflowId }) => sourceWorkflowId === 'wf-broken',
+			);
 
 			expect(ok?.activeVersionId).toEqual(expect.any(String));
 			expect(ok?.publishing).toEqual({ state: 'published' });
@@ -2595,8 +2607,8 @@ describe('Package import missing node type mode', () => {
 				),
 			});
 
-			expect(result.publishing[0]?.publishing).toEqual({ state: 'published' });
-			expect(result.publishing[0]?.activeVersionId).toEqual(expect.any(String));
+			expect(result.workflows[0]?.publishing).toEqual({ state: 'published' });
+			expect(result.workflows[0]?.activeVersionId).toEqual(expect.any(String));
 		},
 	);
 
@@ -2633,11 +2645,10 @@ describe('Package import missing node type mode', () => {
 		const summary = result.workflows.find(
 			({ sourceWorkflowId }) => sourceWorkflowId === 'wf-broken-update',
 		);
-		const published = publishingFor(result, 'wf-broken-update');
 
 		expect(summary?.status).toBe('updated');
-		expect(published?.activeVersionId).toBe(originalActiveVersionId);
-		expect(published?.publishing).toEqual({
+		expect(summary?.activeVersionId).toBe(originalActiveVersionId);
+		expect(summary?.publishing).toEqual({
 			state: 'unchanged',
 			skippedPublishReason: 'missing-node-type',
 		});
